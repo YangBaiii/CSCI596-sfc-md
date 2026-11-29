@@ -1,0 +1,6 @@
+md
+sfc_test
+*.o
+__pycache__/
+*.pyc
+.DS_Store
