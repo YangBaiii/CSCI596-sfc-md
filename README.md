@@ -50,14 +50,92 @@ instead of compute-bound.
   because Hilbert has no long "jumps" between consecutive cells.
 * Identical physics (energy curves overlap) for all orderings.
 
+## Results
+
+Measured on a 2-core Intel Xeon @ 2.1 GHz (2 MB L2 per core, 260 MB L3),
+GCC 13 `-O3 -march=native -fopenmp`. Best of 3 runs; data in
+[`results/bench.csv`](results/bench.csv) and
+[`results/bench_large.csv`](results/bench_large.csv).
+
+![Traversal curves](results/curves_8x8x8.png)
+
+![Speedup, 1 thread](results/speedup_1t.png)
+
+| atoms | row, no reorder (s/step) | row + reorder | Morton + reorder | Hilbert + reorder |
+|------:|------:|------:|------:|------:|
+| 4,000 | 0.0096 | 1.17× | 1.08× | 1.12× |
+| 55,296 | 0.152 | 1.61× | 1.37× | 1.37× |
+| 442,368 | 1.557 | 1.61× | 1.87× | 1.68× |
+| 1,492,992 | 5.408 | 1.89× | 1.95× | **2.00×** |
+
+(1 thread; speedups relative to row-major traversal without reordering.)
+
+**Findings**
+
+1. **Atom reordering is the main win.** Sorting atoms by cell every 10 steps
+   (an O(N) counting sort costing < 1% of runtime) speeds up the force loop
+   by 1.2× at 4k atoms and up to 1.9× at 1.5M atoms. The gain grows with
+   system size as the atom arrays fall out of cache.
+2. **Curve choice matters only for very large systems.** Up to ~10⁵ atoms
+   row-major traversal is as good as or slightly better than Morton/Hilbert.
+   With reordered atoms, row-major order only needs three planes of cells in
+   cache at once (≈ 0.7 MB at 256k atoms), which still fits in the 2 MB L2.
+   At 1.5M atoms that working set exceeds L2, and Hilbert becomes the
+   fastest order (≈ 5% over row-major + reorder, 2.0× overall).
+3. **Physics is unchanged.** Traversal order alone gives bit-identical
+   energies. Reordering changes floating-point summation order, so
+   trajectories eventually diverge (MD is chaotic), but total energy is
+   conserved equally well for every ordering:
+
+![Energy](results/energy.png)
+
+4. **OpenMP scales well on top.** With 2 threads all configurations run
+   1.7–2.1× faster, and the reordering gain is preserved
+   ([`results/speedup_2t.png`](results/speedup_2t.png)).
+
+## Build and run
+
+```bash
+make            # builds ./md and ./sfc_test
+make test       # checks the curve orderings
+
+# 55k atoms, Hilbert traversal, reorder atoms every 10 steps, 2 threads
+OMP_NUM_THREADS=2 ./md -u 24 -s 100 -a 10 -o hilbert -k 10
+
+scripts/bench.sh 2         # full benchmark (1-2 threads), ~10 min
+python3 scripts/plot.py    # regenerate figures in results/
+```
+
+`md` options: `-u` unit cells per side (atoms = 4u³), `-s` steps, `-a`
+print interval, `-o row|morton|hilbert`, `-k` reorder interval (0 = off),
+`-x 0|1` shuffle initial atom order, `-d` density, `-t` temperature,
+`-r` seed.
+
 ## Repository layout
 
 ```
-src/        C source for the MD code and SFC routines
-scripts/    benchmark and plotting scripts
-results/    raw benchmark data and figures
+src/md.c          LJ MD with linked-list cells, ordering, reordering, OpenMP
+src/sfc.[ch]      Morton and Hilbert keys, cell ordering
+tests/sfc_test.c  curve correctness and locality checks
+scripts/          bench.sh, plot.py, curves.py (Python mirror for plots)
+results/          benchmark CSVs, energy traces, figures
 ```
 
-## Status
+## Next steps
 
-Work in progress. See the commit history for step-by-step development.
+* Port the ordering and reordering into the MPI code `pmd.c`, where each
+  rank's subdomain (plus cached boundary atoms) gets the same treatment.
+* Use Newton's third law with a half-shell neighbor stencil and compare
+  with the conflict-free full-shell OpenMP loop.
+* Measure L1/L2 miss rates with hardware counters (`perf stat`) to confirm
+  the cache explanation directly.
+* Run on a machine with smaller caches (e.g. USC CARC nodes) where the
+  Morton/Hilbert crossover should appear at smaller system sizes.
+
+## References
+
+* D. C. Rapaport, *The Art of Molecular Dynamics Simulation*, 2nd ed., 2004.
+* J. Skilling, "Programming the Hilbert curve", *AIP Conf. Proc.* 707, 381 (2004).
+* J. Mellor-Crummey, D. Whalley, K. Kennedy, "Improving memory hierarchy
+  performance for irregular applications using data and computation
+  reorderings", *Int. J. Parallel Programming* 29, 217 (2001).
