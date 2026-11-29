@@ -1,0 +1,5 @@
+config,ucell,atoms,threads,steps,per_step_s,force_s,sort_s
+row_nosort,72,1492992,1,10,5.407554,53.7679,0.0000
+row_sort,72,1492992,1,10,2.858662,28.1130,0.1780
+morton_sort,72,1492992,1,10,2.777436,27.2503,0.2265
+hilbert_sort,72,1492992,1,10,2.703237,26.5340,0.1886
