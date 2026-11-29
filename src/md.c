@@ -26,6 +26,10 @@
 
 #include "sfc.h"
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #define RCUT 2.5
 #define DELTAT 0.005
 
@@ -221,6 +225,9 @@ static void compute_accel(void) {
 
   build_cells();
 
+  /* Static schedule: thread t gets a contiguous block of the traversal,
+   * which for Morton/Hilbert order is a spatially compact region. */
+#pragma omp parallel for schedule(static) reduction(+ : lpe)
   for (int k = 0; k < nCell; k++) {
     int c = cellOrder[k];
     int cx = c / (lc[1] * lc[2]);
@@ -261,11 +268,13 @@ static void compute_accel(void) {
 }
 
 static void half_kick(void) {
+#pragma omp parallel for schedule(static)
   for (int i = 0; i < nAtom; i++)
     for (int a = 0; a < 3; a++) rv[i][a] += 0.5 * DELTAT * ra[i][a];
 }
 
 static void drift(void) {
+#pragma omp parallel for schedule(static)
   for (int i = 0; i < nAtom; i++)
     for (int a = 0; a < 3; a++) {
       double x = r[i][a] + DELTAT * rv[i][a];
@@ -277,6 +286,7 @@ static void drift(void) {
 
 static void eval_props(void) {
   double v2 = 0;
+#pragma omp parallel for schedule(static) reduction(+ : v2)
   for (int i = 0; i < nAtom; i++)
     for (int a = 0; a < 3; a++) v2 += rv[i][a] * rv[i][a];
   kinEnergy = 0.5 * v2 / nAtom;
@@ -293,6 +303,11 @@ int main(int argc, char **argv) {
 
   printf("# atoms %d  cells %d x %d x %d  order %s  sort_every %d\n", nAtom,
          lc[0], lc[1], lc[2], sfc_name(Order), SortInterval);
+#ifdef _OPENMP
+  printf("# threads %d\n", omp_get_max_threads());
+#else
+  printf("# threads 1 (built without OpenMP)\n");
+#endif
   printf("# step  temperature  potential  total\n");
 
   double tForce = 0, tSort = 0, t0 = now(), t;
