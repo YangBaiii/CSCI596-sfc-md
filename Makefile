@@ -2,12 +2,18 @@ CC      ?= gcc
 CFLAGS  ?= -O3 -march=native -Wall -Wextra
 LDLIBS  = -lm
 
-all: md
+all: md sfc_test
 
 md: src/md.c
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
-clean:
-	rm -f md
+sfc_test: tests/sfc_test.c src/sfc.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
-.PHONY: all clean
+test: sfc_test
+	./sfc_test
+
+clean:
+	rm -f md sfc_test
+
+.PHONY: all clean test
