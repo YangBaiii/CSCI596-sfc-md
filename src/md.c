@@ -15,6 +15,8 @@
  *   -x 0|1    shuffle initial atom order (mimic diffused system), default 1
  *   -r SEED   random seed, default 12345
  *   -o ORDER  cell traversal order: row | morton | hilbert, default row
+ *   -k N      reorder atoms in memory by cell order every N steps
+ *             (0 = never), default 0
  */
 #include <math.h>
 #include <stdio.h>
@@ -32,6 +34,7 @@ static int InitUcell = 10, StepLimit = 100, StepAvg = 10, Shuffle = 1;
 static double Density = 0.8, InitTemp = 1.0;
 static unsigned int Seed = 12345;
 static enum sfc_type Order = SFC_ROW;
+static int SortInterval = 0;
 
 /* ---- system state ---- */
 static int nAtom;
@@ -70,6 +73,7 @@ static void parse_args(int argc, char **argv) {
     else if (!strcmp(k, "-t")) InitTemp = atof(v);
     else if (!strcmp(k, "-x")) Shuffle = atoi(v);
     else if (!strcmp(k, "-r")) Seed = (unsigned)atoi(v);
+    else if (!strcmp(k, "-k")) SortInterval = atoi(v);
     else if (!strcmp(k, "-o")) {
       int o = sfc_parse(v);
       if (o < 0) { fprintf(stderr, "unknown order %s\n", v); exit(1); }
@@ -167,6 +171,43 @@ static void build_cells(void) {
 }
 
 /*
+ * Reorder atoms in memory so that atoms are stored in the order their cells
+ * are visited. Counting sort by cell rank: O(nAtom + nCell). Positions,
+ * velocities and accelerations are permuted together (ra is needed by the
+ * next half kick).
+ */
+static double (*tmp3)[3];
+static int *sortCnt, *sortKey;
+
+static void permute3(double (*a)[3], const int *dest) {
+  for (int i = 0; i < nAtom; i++) {
+    int d = dest[i];
+    tmp3[d][0] = a[i][0]; tmp3[d][1] = a[i][1]; tmp3[d][2] = a[i][2];
+  }
+  memcpy(a, tmp3, sizeof(double[3]) * nAtom);
+}
+
+static void sort_atoms(void) {
+  int cxyz[3];
+  if (!tmp3) {
+    tmp3 = xmalloc(sizeof(double[3]) * nAtom);
+    sortCnt = xmalloc(sizeof(int) * (nCell + 1));
+    sortKey = xmalloc(sizeof(int) * nAtom);
+  }
+  memset(sortCnt, 0, sizeof(int) * (nCell + 1));
+  for (int i = 0; i < nAtom; i++) {
+    sortKey[i] = cellRank[cell_of(r[i], cxyz)];
+    sortCnt[sortKey[i] + 1]++;
+  }
+  for (int k = 0; k < nCell; k++) sortCnt[k + 1] += sortCnt[k];
+  /* sortKey[i] becomes the destination index of atom i (stable) */
+  for (int i = 0; i < nAtom; i++) sortKey[i] = sortCnt[sortKey[i]]++;
+  permute3(r, sortKey);
+  permute3(rv, sortKey);
+  permute3(ra, sortKey);
+}
+
+/*
  * Force computation. Each atom i accumulates only its own force from all j
  * in the 27 surrounding cells (no Newton's-third-law update of j). This
  * doubles the pair work but makes the loop free of write conflicts, which is
@@ -250,11 +291,12 @@ int main(int argc, char **argv) {
   init_conf();
   init_cells();
 
-  printf("# atoms %d  cells %d x %d x %d  order %s\n", nAtom, lc[0], lc[1], lc[2],
-         sfc_name(Order));
+  printf("# atoms %d  cells %d x %d x %d  order %s  sort_every %d\n", nAtom,
+         lc[0], lc[1], lc[2], sfc_name(Order), SortInterval);
   printf("# step  temperature  potential  total\n");
 
-  double tForce = 0, t0 = now(), t;
+  double tForce = 0, tSort = 0, t0 = now(), t;
+  if (SortInterval > 0) { t = now(); sort_atoms(); tSort += now() - t; }
   t = now(); compute_accel(); tForce += now() - t;
   eval_props();
   printf("%6d %12.6f %12.6f %12.6f\n", 0, temperature, potEnergy, totEnergy);
@@ -262,6 +304,9 @@ int main(int argc, char **argv) {
   for (int step = 1; step <= StepLimit; step++) {
     half_kick();
     drift();
+    if (SortInterval > 0 && step % SortInterval == 0) {
+      t = now(); sort_atoms(); tSort += now() - t;
+    }
     t = now(); compute_accel(); tForce += now() - t;
     half_kick();
     if (step % StepAvg == 0) {
@@ -270,7 +315,7 @@ int main(int argc, char **argv) {
     }
   }
   double tTotal = now() - t0;
-  printf("# time_total %.4f s  time_force %.4f s  per_step %.6f s\n",
-         tTotal, tForce, tTotal / StepLimit);
+  printf("# time_total %.4f s  time_force %.4f s  time_sort %.4f s  per_step %.6f s\n",
+         tTotal, tForce, tSort, tTotal / StepLimit);
   return 0;
 }
