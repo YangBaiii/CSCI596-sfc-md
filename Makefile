@@ -4,7 +4,7 @@ LDLIBS  = -lm
 
 all: md sfc_test
 
-md: src/md.c
+md: src/md.c src/sfc.c
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 sfc_test: tests/sfc_test.c src/sfc.c

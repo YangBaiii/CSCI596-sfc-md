@@ -14,12 +14,15 @@
  *   -t T      initial temperature, default 1.0
  *   -x 0|1    shuffle initial atom order (mimic diffused system), default 1
  *   -r SEED   random seed, default 12345
+ *   -o ORDER  cell traversal order: row | morton | hilbert, default row
  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#include "sfc.h"
 
 #define RCUT 2.5
 #define DELTAT 0.005
@@ -28,6 +31,7 @@
 static int InitUcell = 10, StepLimit = 100, StepAvg = 10, Shuffle = 1;
 static double Density = 0.8, InitTemp = 1.0;
 static unsigned int Seed = 12345;
+static enum sfc_type Order = SFC_ROW;
 
 /* ---- system state ---- */
 static int nAtom;
@@ -40,6 +44,7 @@ static int lc[3], nCell;
 static double rc[3];
 static int *head, *lscl;
 static int *cellOrder; /* cellOrder[k] = index of k-th cell visited */
+static int *cellRank;  /* cellRank[c]  = position of cell c in traversal */
 
 static double now(void) {
   struct timespec ts;
@@ -65,6 +70,11 @@ static void parse_args(int argc, char **argv) {
     else if (!strcmp(k, "-t")) InitTemp = atof(v);
     else if (!strcmp(k, "-x")) Shuffle = atoi(v);
     else if (!strcmp(k, "-r")) Seed = (unsigned)atoi(v);
+    else if (!strcmp(k, "-o")) {
+      int o = sfc_parse(v);
+      if (o < 0) { fprintf(stderr, "unknown order %s\n", v); exit(1); }
+      Order = (enum sfc_type)o;
+    }
     else { fprintf(stderr, "unknown option %s\n", k); exit(1); }
   }
 }
@@ -131,8 +141,8 @@ static void init_cells(void) {
   head = xmalloc(sizeof(int) * nCell);
   lscl = xmalloc(sizeof(int) * nAtom);
   cellOrder = xmalloc(sizeof(int) * nCell);
-  /* Row-major traversal (the default in md.c / pmd.c). */
-  for (int c = 0; c < nCell; c++) cellOrder[c] = c;
+  cellRank = xmalloc(sizeof(int) * nCell);
+  sfc_cell_order(Order, lc, cellOrder, cellRank);
 }
 
 static inline int cell_of(const double *ri, int *cxyz) {
@@ -240,7 +250,8 @@ int main(int argc, char **argv) {
   init_conf();
   init_cells();
 
-  printf("# atoms %d  cells %d x %d x %d  order row\n", nAtom, lc[0], lc[1], lc[2]);
+  printf("# atoms %d  cells %d x %d x %d  order %s\n", nAtom, lc[0], lc[1], lc[2],
+         sfc_name(Order));
   printf("# step  temperature  potential  total\n");
 
   double tForce = 0, t0 = now(), t;
